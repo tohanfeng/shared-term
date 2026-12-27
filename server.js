@@ -41,94 +41,8 @@ function stripAnsi(s) {
     .replace(/\r/g, '\n');
 }
 
-let pendingAnsi = '';
-let vRow = 1;
-let vCol = 1;
-
-// 将 ConPTY 的绝对光标定位转为相对移动，保留清屏/行擦除/SGR 序列，
-// 使不同尺寸的浏览器窗口都按同一条 ANSI 字节流同步光标，不会互相错位。
-function normalizeStream(s) {
-  let out = '';
-  let i = 0;
-  while (i < s.length) {
-    const ch = s[i];
-    if (ch === '\x1B') {
-      if (s[i + 1] === '[') {
-        let j = i + 2;
-        while (j < s.length && !/[A-Za-z]/.test(s[j])) j++;
-        if (j >= s.length) break;
-        const params = s.slice(i + 2, j);
-        const cmd = s[j];
-        const nums = params.split(';').map(x => x === '' ? 1 : (parseInt(x, 10) || 0));
-        if (cmd === 'H' || cmd === 'f') {
-          const row = Math.max(1, nums[0] || 1);
-          const col = Math.max(1, nums[1] || 1);
-          const dr = row - vRow;
-          const dc = col - vCol;
-          if (dr < 0) out += `\x1B[${-dr}A`;
-          else if (dr > 0) out += `\x1B[${dr}B`;
-          if (dc < 0) out += `\x1B[${-dc}D`;
-          else if (dc > 0) out += `\x1B[${dc}C`;
-          vRow = row;
-          vCol = col;
-        } else if (cmd === 'A' || cmd === 'B' || cmd === 'C' || cmd === 'D') {
-          const n = Math.max(1, nums[0] || 1);
-          if (cmd === 'A') vRow = Math.max(1, vRow - n);
-          else if (cmd === 'B') vRow = Math.min(ROWS, vRow + n);
-          else if (cmd === 'C') vCol = Math.min(COLS, vCol + n);
-          else if (cmd === 'D') vCol = Math.max(1, vCol - n);
-          out += `\x1B[${n}${cmd}`;
-        } else if (cmd === 'J') {
-          const n = nums[0] || 0;
-          // ConPTY 用 3J 表示清屏并归位；xterm.js 中 3J 只清 scrollback，
-          // 需补 2J + H 才能真正清屏并把光标归零。
-          out += n === 3 ? '\x1B[3J\x1B[2J\x1B[H' : `\x1B[${n}J`;
-          if (n === 2 || n === 3) { vRow = 1; vCol = 1; }
-        } else if (cmd === 'K' || cmd === 'm' || cmd === 'h' || cmd === 'l') {
-          out += `\x1B[${params}${cmd}`;
-        }
-        i = j + 1;
-        continue;
-      }
-      if (s[i + 1] === ']') {
-        const end = s.indexOf('\x07', i + 2);
-        if (end === -1) break;
-        i = end + 1;
-        continue;
-      }
-      i += 2;
-      continue;
-    }
-    if (ch === '\r') {
-      out += '\r\n';
-      vRow = Math.min(ROWS, vRow + 1);
-      vCol = 1;
-      i++;
-      continue;
-    }
-    if (ch === '\n') { i++; continue; }
-    out += ch;
-    vCol++;
-    if (vCol > COLS) { vCol = 1; vRow = Math.min(ROWS, vRow + 1); }
-    i++;
-  }
-  return out;
-}
-
-function normalizeChunk(chunk) {
-  let s = pendingAnsi + chunk;
-  pendingAnsi = '';
-  const lastEsc = s.lastIndexOf('\x1B');
-  if (lastEsc !== -1) {
-    const tail = s.slice(lastEsc);
-    if (tail === '\x1B' || /^\x1B\[[0-9;?]*$/.test(tail) || /^\x1B\][^\x07\x1B]*$/.test(tail)) {
-      pendingAnsi = tail;
-      s = s.slice(0, lastEsc);
-    }
-  }
-  return normalizeStream(s);
-}
-
+// ConPTY 输出的原始 ANSI 字节流直接交给 xterm.js 解析：
+// 不在服务端改写光标定位/清屏序列，光标与画面一致性由「统一字符网格尺寸」保证。
 function fixUserInput(s) {
   return /^\s*clear\s*\r?\n?$/i.test(s) ? s.replace(/clear/i, 'cls') : s;
 }
@@ -167,7 +81,7 @@ function presence() {
 }
 
 function pushData(raw) {
-  const data = normalizeChunk(raw);
+  const data = raw;
   if (!data) return;
   history += data;
   if (history.length > MAX_HISTORY) {
@@ -186,6 +100,17 @@ function pushData(raw) {
       w.resolve(true);
     }
   }
+}
+
+// 服务端维护唯一权威字符网格；尺寸变化时同步 PTY 并广播给所有客户端
+function applyGeometry(c, r) {
+  const cols = Math.min(Math.max(Number(c) || COLS, 20), 300);
+  const rows = Math.min(Math.max(Number(r) || ROWS, 5), 100);
+  if (cols === COLS && rows === ROWS) return;
+  COLS = cols;
+  ROWS = rows;
+  if (child) child.resize(COLS, ROWS);
+  broadcast({ type: 'geometry', cols: COLS, rows: ROWS });
 }
 
 function spawnShell() {
@@ -378,14 +303,8 @@ async function handleApi(req, res, url, method) {
 
   if (ep === '/api/resize' && method === 'POST') {
     const body = await readBody(req);
-    const c = Math.min(Math.max(Number(body.cols) || COLS, 20), 300);
-    const r = Math.min(Math.max(Number(body.rows) || ROWS, 5), 100);
-    COLS = c;
-    ROWS = r;
-    vRow = Math.min(vRow, r);
-    vCol = Math.min(vCol, c);
-    if (child) child.resize(c, r);
-    return sendJson(res, 200, { ok: true, cols: c, rows: r });
+    applyGeometry(body.cols, body.rows);
+    return sendJson(res, 200, { ok: true, cols: COLS, rows: ROWS });
   }
 
   if (ep === '/api/restart' && method === 'POST') {
@@ -393,12 +312,9 @@ async function handleApi(req, res, url, method) {
     history = '';
     chunks = [];
     seq = 0;
-    pendingAnsi = '';
-    vRow = 1;
-    vCol = 1;
     startedAt = Date.now();
     spawnShell();
-    broadcast({ type: 'restart' });
+    broadcast({ type: 'restart', cols: COLS, rows: ROWS });
     return sendJson(res, 200, { ok: true, pid: child ? child.pid : null });
   }
 
@@ -470,13 +386,7 @@ server.on('upgrade', (req, socket, head) => {
           broadcast({ type: 'human-input', clientId: client.id });
         }
       } else if (msg.type === 'resize') {
-        const c = Math.min(Math.max(Number(msg.cols) || COLS, 20), 300);
-        const r = Math.min(Math.max(Number(msg.rows) || ROWS, 5), 100);
-        COLS = c;
-        ROWS = r;
-        vRow = Math.min(vRow, r);
-        vCol = Math.min(vCol, c);
-        if (child) child.resize(c, r);
+        applyGeometry(msg.cols, msg.rows);
       } else if (msg.type === 'takeOver') {
         aiBusy = false;
         broadcast(presence());

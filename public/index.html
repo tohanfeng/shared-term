@@ -35,8 +35,9 @@
     border-radius: 6px; padding: 5px 11px; font-size: 12px; cursor: pointer; }
   button:hover { background: #30363d; }
   button.primary { border-color: #2f81f7; color: #79c0ff; }
-  main { flex: 1; min-height: 0; padding: 10px 12px 4px; }
-  #term { width: 100%; height: 100%; }
+  main { flex: 1; min-height: 0; padding: 10px 12px 4px; overflow: hidden; }
+  #termHost { width: 100%; height: 100%; overflow: hidden; }
+  #term { width: 100%; height: 100%; transform-origin: top left; }
   footer { padding: 6px 16px 10px; font-size: 11px; color: var(--muted);
     display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
   .banner { display: none; padding: 6px 16px; background: #2b2416; color: #e3b341;
@@ -64,7 +65,7 @@
     <span id="bannerText">土豆正在输入命令，暂不可抢占键盘</span>
     <button id="btnTakeover">强制接管</button>
   </div>
-  <main><div id="term"></div></main>
+  <main><div id="termHost"><div id="term"></div></div></main>
   <footer>
     <span>会话常驻本机，断开重连不丢历史</span>
     <span>地址：<code id="urlText"></code></span>
@@ -88,7 +89,6 @@
     fontSize: 14,
     lineHeight: 1.25,
     cursorBlink: true,
-    convertEol: true,
     scrollback: 8000,
     theme: {
       background: '#0e1117', foreground: '#e6edf3', cursor: '#3fb950',
@@ -99,7 +99,7 @@
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(document.getElementById('term'));
-  fit.fit();
+  const host = document.getElementById('termHost');
 
   const $ = id => document.getElementById(id);
   $('urlText').textContent = location.host;
@@ -112,6 +112,8 @@
   let retry = 0;
   let connected = false;
   let shellExited = false;
+  let serverCols = 120;
+  let serverRows = 32;
 
   function setConn(on, text) {
     $('connDot').className = 'dot' + (on ? ' on' : '');
@@ -134,6 +136,31 @@
     $('banner').classList.toggle('show', lock);
   }
 
+  // 服务端持有唯一权威网格尺寸；客户端一律按该尺寸渲染并等比缩放适配容器，
+  // 这样 ConPTY 的原始 ANSI 光标定位在每个窗口都指向同一位置。
+  function applyGeometry(cols, rows) {
+    serverCols = cols;
+    serverRows = rows;
+    term.resize(cols, rows);
+    const hostW = host.clientWidth;
+    const hostH = host.clientHeight;
+    const d = fit.proposeDimensions();
+    if (!hostW || !hostH || !d || !d.cols || !d.rows) return;
+    const charW = hostW / d.cols;
+    const charH = hostH / d.rows;
+    const scale = Math.min(hostW / (cols * charW), hostH / (rows * charH));
+    term.element.style.transform = scale < 0.999 ? 'scale(' + scale.toFixed(4) + ')' : '';
+  }
+
+  // 由最后打字（或首次接入）的读写客户端决定服务端尺寸
+  function reportDesiredSize() {
+    if (mode !== 'rw' || !connected || !ws || ws.readyState !== WebSocket.OPEN) return;
+    const d = fit.proposeDimensions();
+    if (d && (d.cols !== serverCols || d.rows !== serverRows)) {
+      ws.send(JSON.stringify({ type: 'resize', cols: d.cols, rows: d.rows }));
+    }
+  }
+
   function connect() {
     setConn(false, retry ? '重连中…' : '连接中');
     ws = new WebSocket(wsUrl);
@@ -141,19 +168,22 @@
       connected = true;
       retry = 0;
       setConn(true, '已连接');
-      const dims = fit.proposeDimensions();
-      if (dims) ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
+      reportDesiredSize();
     };
     ws.onmessage = ev => {
       const msg = JSON.parse(ev.data);
       if (msg.type === 'hello') {
         term.reset();
+        applyGeometry(msg.cols || serverCols, msg.rows || serverRows);
         term.write(msg.history || '');
         $('peopleText').textContent = '1 人在线';
         shellExited = msg.running === false;
         setBusy(!!msg.aiBusy);
+        reportDesiredSize();
       } else if (msg.type === 'data') {
         term.write(msg.data);
+      } else if (msg.type === 'geometry') {
+        applyGeometry(msg.cols, msg.rows);
       } else if (msg.type === 'presence') {
         $('peopleText').textContent = msg.clients.length + ' 人在线';
         setBusy(!!msg.aiBusy);
@@ -162,6 +192,7 @@
       } else if (msg.type === 'restart') {
         shellExited = false;
         term.reset();
+        applyGeometry(msg.cols || serverCols, msg.rows || serverRows);
         setBusy(false);
       } else if (msg.type === 'exit') {
         shellExited = true;
@@ -180,14 +211,13 @@
   term.onData(data => {
     if (connected && ws && ws.readyState === WebSocket.OPEN && !term.options.disableStdin) {
       ws.send(JSON.stringify({ type: 'input', data }));
+      reportDesiredSize();
     }
   });
 
-  window.addEventListener('resize', () => {
-    fit.fit();
-    const d = fit.proposeDimensions();
-    if (connected && d) ws.send(JSON.stringify({ type: 'resize', cols: d.cols, rows: d.rows }));
-  });
+  const ro = new ResizeObserver(() => applyGeometry(serverCols, serverRows));
+  ro.observe(host);
+  window.addEventListener('resize', () => applyGeometry(serverCols, serverRows));
 
   $('btnCopy').onclick = async () => {
     try { await navigator.clipboard.writeText(location.href); $('btnCopy').textContent = '已复制'; }

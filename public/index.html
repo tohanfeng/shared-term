@@ -158,7 +158,7 @@
         $('peopleText').textContent = msg.clients.length + ' 人在线';
         setBusy(!!msg.aiBusy);
       } else if (msg.type === 'clear') {
-        term.clear();
+        term.reset();
       } else if (msg.type === 'restart') {
         shellExited = false;
         term.reset();
@@ -200,7 +200,6 @@
     prompt('只读观看链接（不会覆盖你的会话）：', u.toString());
   };
   $('btnClear').onclick = () => {
-    term.clear();
     if (connected && ws && ws.readyState === WebSocket.OPEN && !term.options.disableStdin) {
       ws.send(JSON.stringify({ type: 'input', data: 'cls\r' }));
     }

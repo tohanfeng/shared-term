@@ -28,28 +28,91 @@ const HOST = '127.0.0.1';
 const SHELL = arg('shell', process.env.ST_SHELL || saved.shell || 'cmd.exe');
 const CWD = arg('cwd', process.env.ST_CWD || process.cwd());
 const TOKEN = arg('token', process.env.ST_TOKEN || saved.token || crypto.randomBytes(12).toString('hex'));
-const COLS = Number(arg('cols', 120));
-const ROWS = Number(arg('rows', 32));
+let COLS = Number(arg('cols', 120));
+let ROWS = Number(arg('rows', 32));
 const MAX_HISTORY = 2 * 1024 * 1024;
 const MAX_CHUNKS = 4000;
 
 const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
 function stripAnsi(s) {
   return s
-    .replace(/\x1B\[[0-9;]*[Hf]/g, '\n')
     .replace(ANSI_RE, '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n');
 }
 
 let pendingAnsi = '';
+let vRow = 1;
+let vCol = 1;
 
+// 将 ConPTY 的绝对光标定位转为相对移动，保留清屏/行擦除/SGR 序列，
+// 使不同尺寸的浏览器窗口都按同一条 ANSI 字节流同步光标，不会互相错位。
 function normalizeStream(s) {
-  return s
-    .replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, '')
-    .replace(/\x1B\[[0-9;]*[Hf]/g, '\r\n')
-    .replace(/\x1B\[K/g, '')
-    .replace(/\r\n|\r|\n/g, '\r\n');
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === '\x1B') {
+      if (s[i + 1] === '[') {
+        let j = i + 2;
+        while (j < s.length && !/[A-Za-z]/.test(s[j])) j++;
+        if (j >= s.length) break;
+        const params = s.slice(i + 2, j);
+        const cmd = s[j];
+        const nums = params.split(';').map(x => x === '' ? 1 : (parseInt(x, 10) || 0));
+        if (cmd === 'H' || cmd === 'f') {
+          const row = Math.max(1, nums[0] || 1);
+          const col = Math.max(1, nums[1] || 1);
+          const dr = row - vRow;
+          const dc = col - vCol;
+          if (dr < 0) out += `\x1B[${-dr}A`;
+          else if (dr > 0) out += `\x1B[${dr}B`;
+          if (dc < 0) out += `\x1B[${-dc}D`;
+          else if (dc > 0) out += `\x1B[${dc}C`;
+          vRow = row;
+          vCol = col;
+        } else if (cmd === 'A' || cmd === 'B' || cmd === 'C' || cmd === 'D') {
+          const n = Math.max(1, nums[0] || 1);
+          if (cmd === 'A') vRow = Math.max(1, vRow - n);
+          else if (cmd === 'B') vRow = Math.min(ROWS, vRow + n);
+          else if (cmd === 'C') vCol = Math.min(COLS, vCol + n);
+          else if (cmd === 'D') vCol = Math.max(1, vCol - n);
+          out += `\x1B[${n}${cmd}`;
+        } else if (cmd === 'J') {
+          const n = nums[0] || 0;
+          // ConPTY 用 3J 表示清屏并归位；xterm.js 中 3J 只清 scrollback，
+          // 需补 2J + H 才能真正清屏并把光标归零。
+          out += n === 3 ? '\x1B[3J\x1B[2J\x1B[H' : `\x1B[${n}J`;
+          if (n === 2 || n === 3) { vRow = 1; vCol = 1; }
+        } else if (cmd === 'K' || cmd === 'm' || cmd === 'h' || cmd === 'l') {
+          out += `\x1B[${params}${cmd}`;
+        }
+        i = j + 1;
+        continue;
+      }
+      if (s[i + 1] === ']') {
+        const end = s.indexOf('\x07', i + 2);
+        if (end === -1) break;
+        i = end + 1;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === '\r') {
+      out += '\r\n';
+      vRow = Math.min(ROWS, vRow + 1);
+      vCol = 1;
+      i++;
+      continue;
+    }
+    if (ch === '\n') { i++; continue; }
+    out += ch;
+    vCol++;
+    if (vCol > COLS) { vCol = 1; vRow = Math.min(ROWS, vRow + 1); }
+    i++;
+  }
+  return out;
 }
 
 function normalizeChunk(chunk) {
@@ -72,7 +135,6 @@ function fixUserInput(s) {
 
 function writeInput(data) {
   if (child) child.write(fixUserInput(data));
-  if (/^\s*(?:cls|clear)\s*\r?\n?$/i.test(data)) broadcast({ type: 'clear' });
 }
 
 let history = '';
@@ -318,6 +380,10 @@ async function handleApi(req, res, url, method) {
     const body = await readBody(req);
     const c = Math.min(Math.max(Number(body.cols) || COLS, 20), 300);
     const r = Math.min(Math.max(Number(body.rows) || ROWS, 5), 100);
+    COLS = c;
+    ROWS = r;
+    vRow = Math.min(vRow, r);
+    vCol = Math.min(vCol, c);
     if (child) child.resize(c, r);
     return sendJson(res, 200, { ok: true, cols: c, rows: r });
   }
@@ -327,6 +393,9 @@ async function handleApi(req, res, url, method) {
     history = '';
     chunks = [];
     seq = 0;
+    pendingAnsi = '';
+    vRow = 1;
+    vCol = 1;
     startedAt = Date.now();
     spawnShell();
     broadcast({ type: 'restart' });
@@ -403,6 +472,10 @@ server.on('upgrade', (req, socket, head) => {
       } else if (msg.type === 'resize') {
         const c = Math.min(Math.max(Number(msg.cols) || COLS, 20), 300);
         const r = Math.min(Math.max(Number(msg.rows) || ROWS, 5), 100);
+        COLS = c;
+        ROWS = r;
+        vRow = Math.min(vRow, r);
+        vCol = Math.min(vCol, c);
         if (child) child.resize(c, r);
       } else if (msg.type === 'takeOver') {
         aiBusy = false;

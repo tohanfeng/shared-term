@@ -1,0 +1,22 @@
+{
+  "name": "shared-term",
+  "version": "1.0.0",
+  "description": "",
+  "main": "server.js",
+  "scripts": {
+    "start": "node boot.js",
+    "server": "node server.js",
+    "ctl": "node ctl.js",
+    "setup": "node scripts/sync.js",
+    "check": "node scripts/sync.js --check"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "node-pty": "^1.1.0",
+    "ws": "^8.23.4"
+  }
+}

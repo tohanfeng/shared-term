@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>共享终端 · 土豆 &amp; 地瓜</title>
+<link rel="stylesheet" href="/vendor/xterm.css">
+<style>
+  :root {
+    --bg: #0e1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #3fb950;
+    --warn: #d29922;
+    --ai: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  header { display: flex; align-items: center; gap: 14px; padding: 10px 16px;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .brand { font-weight: 600; font-size: 14px; letter-spacing: .3px; }
+  .brand span { color: var(--accent); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
+    border-radius: 999px; font-size: 12px; background: #21262d; border: 1px solid var(--border);
+    color: var(--muted); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+  .dot.busy { background: var(--ai); box-shadow: 0 0 6px var(--ai); }
+  .spacer { flex: 1; }
+  button { background: #21262d; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 11px; font-size: 12px; cursor: pointer; }
+  button:hover { background: #30363d; }
+  button.primary { border-color: #2f81f7; color: #79c0ff; }
+  main { flex: 1; min-height: 0; padding: 10px 12px 4px; }
+  #term { width: 100%; height: 100%; }
+  footer { padding: 6px 16px 10px; font-size: 11px; color: var(--muted);
+    display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+  .banner { display: none; padding: 6px 16px; background: #2b2416; color: #e3b341;
+    border-bottom: 1px solid #5a481d; font-size: 12px; align-items: center; gap: 10px; }
+  .banner.show { display: flex; }
+  .banner button { padding: 2px 8px; }
+  code { background: #21262d; padding: 1px 5px; border-radius: 4px; color: #79c0ff; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">共享终端 <span>·</span> 土豆 &amp; 地瓜</div>
+    <div class="pill"><i class="dot" id="connDot"></i><span id="connText">连接中</span></div>
+    <div class="pill"><span id="modeText">读写</span></div>
+    <div class="pill"><span id="peopleText">0 人在线</span></div>
+    <div class="pill"><i class="dot" id="aiDot"></i><span id="aiText">空闲</span></div>
+    <div class="spacer"></div>
+    <button id="btnCopy">复制协同链接</button>
+    <button id="btnViewer">只读链接</button>
+    <button id="btnClear">清屏</button>
+    <button id="btnRestart">重启会话</button>
+  </header>
+  <div class="banner" id="banner">
+    <span id="bannerText">土豆正在输入命令，暂不可抢占键盘</span>
+    <button id="btnTakeover">强制接管</button>
+  </div>
+  <main><div id="term"></div></main>
+  <footer>
+    <span>会话常驻本机，断开重连不丢历史</span>
+    <span>地址：<code id="urlText"></code></span>
+    <span>输入会汇聚到同一个终端，请勿同时敲击</span>
+  </footer>
+</div>
+
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/addon-fit.js"></script>
+<script>
+(function () {
+  const q = new URLSearchParams(location.search);
+  const token = q.get('token') || '';
+  const mode = q.get('mode') === 'ro' ? 'ro' : 'rw';
+  const label = q.get('label') || (mode === 'ro' ? '观看者' : '地瓜');
+  const wsUrl = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host +
+    '/ws?token=' + encodeURIComponent(token) + '&mode=' + mode + '&label=' + encodeURIComponent(label);
+
+  const term = new Terminal({
+    fontFamily: 'Cascadia Mono, Consolas, "Courier New", monospace',
+    fontSize: 14,
+    lineHeight: 1.25,
+    cursorBlink: true,
+    convertEol: true,
+    scrollback: 8000,
+    theme: {
+      background: '#0e1117', foreground: '#e6edf3', cursor: '#3fb950',
+      selectionBackground: '#264f78'
+    },
+    disableStdin: true
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(document.getElementById('term'));
+  fit.fit();
+
+  const $ = id => document.getElementById(id);
+  $('urlText').textContent = location.host;
+  $('modeText').textContent = mode === 'ro' ? '只读观看' : '读写协作';
+  $('bannerText').textContent = mode === 'ro'
+    ? '当前为只读观看模式，键盘输入已锁定'
+    : '土豆正在输入命令，暂不可抢占键盘';
+
+  let ws = null;
+  let retry = 0;
+  let connected = false;
+  let shellExited = false;
+
+  function setConn(on, text) {
+    $('connDot').className = 'dot' + (on ? ' on' : '');
+    $('connText').textContent = text;
+  }
+  function setBusy(busy) {
+    $('aiDot').className = 'dot' + (busy ? ' busy' : '');
+    $('aiText').textContent = busy ? '土豆执行中' : '空闲';
+    const lock = busy || mode === 'ro' || shellExited;
+    term.options.disableStdin = lock;
+    $('btnTakeover').style.display = mode === 'ro' ? 'none' : '';
+    if (shellExited) {
+      $('bannerText').textContent = 'shell 已退出，请点击右上角「重启会话」';
+      $('btnTakeover').style.display = 'none';
+    } else {
+      $('bannerText').textContent = mode === 'ro'
+        ? '当前为只读观看模式，键盘输入已锁定'
+        : '土豆正在输入命令，暂不可抢占键盘';
+    }
+    $('banner').classList.toggle('show', lock);
+  }
+
+  function connect() {
+    setConn(false, retry ? '重连中…' : '连接中');
+    ws = new WebSocket(wsUrl);
+    ws.onopen = () => {
+      connected = true;
+      retry = 0;
+      setConn(true, '已连接');
+      const dims = fit.proposeDimensions();
+      if (dims) ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
+    };
+    ws.onmessage = ev => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'hello') {
+        term.reset();
+        term.write(msg.history || '');
+        $('peopleText').textContent = '1 人在线';
+        shellExited = msg.running === false;
+        setBusy(!!msg.aiBusy);
+      } else if (msg.type === 'data') {
+        term.write(msg.data);
+      } else if (msg.type === 'presence') {
+        $('peopleText').textContent = msg.clients.length + ' 人在线';
+        setBusy(!!msg.aiBusy);
+      } else if (msg.type === 'clear') {
+        term.clear();
+      } else if (msg.type === 'restart') {
+        shellExited = false;
+        term.reset();
+        setBusy(false);
+      } else if (msg.type === 'exit') {
+        shellExited = true;
+        setBusy(false);
+      }
+    };
+    ws.onclose = () => {
+      connected = false;
+      setConn(false, '已断开，重连中…');
+      const delay = Math.min(1000 * Math.pow(1.6, retry++), 10000);
+      setTimeout(connect, delay);
+    };
+    ws.onerror = () => {};
+  }
+
+  term.onData(data => {
+    if (connected && ws && ws.readyState === WebSocket.OPEN && !term.options.disableStdin) {
+      ws.send(JSON.stringify({ type: 'input', data }));
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    fit.fit();
+    const d = fit.proposeDimensions();
+    if (connected && d) ws.send(JSON.stringify({ type: 'resize', cols: d.cols, rows: d.rows }));
+  });
+
+  $('btnCopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(location.href); $('btnCopy').textContent = '已复制'; }
+    catch (e) { prompt('复制此链接：', location.href); }
+    setTimeout(() => { $('btnCopy').textContent = '复制协同链接'; }, 1500);
+  };
+  $('btnViewer').onclick = () => {
+    const u = new URL(location.href);
+    u.searchParams.set('mode', 'ro');
+    prompt('只读观看链接（不会覆盖你的会话）：', u.toString());
+  };
+  $('btnClear').onclick = () => {
+    term.clear();
+    if (connected && ws && ws.readyState === WebSocket.OPEN && !term.options.disableStdin) {
+      ws.send(JSON.stringify({ type: 'input', data: 'cls\r' }));
+    }
+  };
+  $('btnRestart').onclick = async () => {
+    if (!confirm('重启共享终端会清空当前屏幕与进程，确定继续？')) return;
+    await fetch('/api/restart?token=' + encodeURIComponent(token), { method: 'POST' });
+  };
+  $('btnTakeover').onclick = () => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'takeOver' }));
+      setBusy(false);
+    }
+  };
+
+  connect();
+})();
+</script>
+</body>
+</html>

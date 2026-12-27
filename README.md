@@ -28,6 +28,12 @@ Windows 原生共享终端：让**人**与 **AI 助手（WorkBuddy）**实时看
 - npm
 - 可选：WorkBuddy 桌面端（用于 `/共享终端` 技能与斜杠命令）
 
+终端默认使用 UTF-8 代码页，浏览器与终端的中文始终一致。若希望 Git 也按 UTF-8 输出（提交信息、中文路径），执行一次：
+
+```bash
+git config --global i18n.logOutputEncoding utf-8
+```
+
 ## 快速开始
 
 ```bash
@@ -201,6 +207,16 @@ node server.js --port 3788 --shell powershell.exe --cwd D:\project
 - `--shell`：默认 `cmd.exe`，可设为 `powershell.exe`
 - `--cwd`：PTY 初始工作目录，默认服务所在目录
 - `--cols` / `--rows`：默认 `120` × `32`
+- `ST_UNIX_TOOLS`：`0` 关闭 Unix 工具集注入；给绝对路径则使用指定目录。默认开启。
+
+### 为什么从 cmd 和从 Git Bash 启动的能力不一样
+
+`ls`、`grep`、`head`、`tail`、`cat` 这类命令不是 Windows 自带，而是 Git Bash 的 Unix 工具集，位于 `Git\usr\bin`。系统 `PATH` 里通常只有 `Git\cmd`（仅含 `git.exe`），因此：
+
+- 从 Git Bash 启动服务 → 子进程继承 Git Bash 的 `PATH` → 共享终端里能敲 `ls`；
+- 双击 `start.cmd` 启动服务 → 继承 explorer 的系统 `PATH` → 敲 `ls` 报「不是内部或外部命令」。
+
+服务端会自动探测 Git 的 `usr\bin` 并**追加**到 `PATH` 末尾，使两种启动方式能力一致。放末尾是有意为之：Windows 自带的同名命令（`find.exe`、`sort.exe`）仍优先命中系统目录，不改变既有脚本行为。
 
 每个实例在 `~/.workbuddy/shared-term-sessions.json` 里按端口独立登记（端口 → token → URL），`ctl.js list` 会逐个探活；项目内 `.session.json` 与全局入口 `~/.workbuddy/shared-term.json` 始终指向**最后启动**的那个实例。
 
@@ -230,6 +246,9 @@ shared-term/
 
 **输入 `clear` 报 `terminals database is inaccessible`**
 cmd 没有内置 `clear`，会调用 Git Bash 的 `clear.exe`。服务端已把 `clear` 自动映射为 `cls`，ConPTY 的清屏序列会同步给所有客户端；直接使用 `cls` 或点页面右上角「清屏」按钮即可。
+
+**页面里的中文变成乱码**
+终端以 UTF-8 代码页运行，服务端启动 shell 时会自动执行 `chcp 65001`（见 `server.js` 的 `spawnShell`），保证「命令输出 → ConPTY → xterm.js」全链路一致。若仍有个别工具输出乱码，说明该工具固定输出 GBK 字节；Git 可用 `git config --global i18n.logOutputEncoding utf-8` 修正，其它工具需自行设置输出编码。
 
 **页面提示「shell 已退出」**
 在 shell 里敲了 `exit` 或子进程异常结束。点「重启会话」，或执行 `node ctl.js restart`。

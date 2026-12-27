@@ -50,3 +50,6 @@ agent_created: true
 - 终端会话与 WorkBuddy 的问答上下文无关：新开问答只要触发本技能，就接回同一个终端。
 - 助手执行期间前端锁定键盘，用户可点「强制接管」；双方避免同时敲击同一 stdin。
 - 若页面提示「shell 已退出」，运行 `node "{{PROJECT_DIR}}/ctl.js" restart` 恢复。
+- 终端为 UTF-8 代码页（服务端 spawn shell 时自动 `chcp 65001`），浏览器与终端中文一致；若看到中文乱码，先查该工具是否输出 GBK（Git 用 `git config --global i18n.logOutputEncoding utf-8` 修正），不要去改前端解码。
+- 项目目录里的命令一律写进共享终端执行；改代码后若需重启**服务进程**（非 shell），由用户双击 `start.cmd` 完成，助手不要擅自结束服务。
+- 共享终端的 PATH 已自动补上 Git 的 `usr\bin`，`ls`/`grep`/`head`/`tail`/`cat` 等 Unix 工具可直接用，不必为这些命令切到后台 bash。

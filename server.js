@@ -114,17 +114,61 @@ function applyGeometry(c, r) {
   broadcast({ type: 'geometry', cols: COLS, rows: ROWS });
 }
 
+// Unix 工具集（ls / grep / head / tail / cat ...）来自 Git Bash 的 usr\bin。
+// 系统 PATH 里通常只有 Git\cmd（仅含 git.exe），所以从 Git Bash 启动的服务和
+// 从 cmd 双击启动的服务能力不同。这里把 usr\bin 探测出来并追加到 PATH 末尾：
+// 放末尾可保证 Windows 自带的同名命令（find.exe / sort.exe）仍然优先命中，
+// 不会改变既有脚本行为。ST_UNIX_TOOLS=0 可关闭，ST_UNIX_TOOLS=<目录> 可指定。
+function resolveUnixTools() {
+  const override = String(process.env.ST_UNIX_TOOLS || '').trim();
+  if (/^(0|off|no|false)$/i.test(override)) return '';
+  const cands = [];
+  if (override && !/^(1|on|yes|true)$/i.test(override)) cands.push(override);
+  for (const dir of String(process.env.PATH || '').split(';')) {
+    const d = dir.trim();
+    if (!d) continue;
+    const m = /^(.*[\\/])Git[\\/]cmd$/i.exec(d);
+    if (m) cands.push(path.join(m[1], 'usr', 'bin'));
+  }
+  cands.push('C:\\Program Files\\Git\\usr\\bin', 'D:\\Program Files\\Git\\usr\\bin');
+  const pgRoot = path.join(os.homedir(), '.workbuddy', 'binaries', 'PortableGit', 'versions');
+  try {
+    for (const v of fs.readdirSync(pgRoot).sort().reverse()) {
+      cands.push(path.join(pgRoot, v, 'usr', 'bin'));
+    }
+  } catch (e) {}
+  for (const c of cands) {
+    try {
+      if (fs.existsSync(path.join(c, 'ls.exe'))) return c;
+    } catch (e) {}
+  }
+  return '';
+}
+
 function spawnShell() {
-  const shellArgs = /powershell/i.test(SHELL) ? ['-NoLogo'] : [];
+  // cmd.exe 默认代码页 936(GBK)，子进程输出 GBK 字节会被浏览器端按 UTF-8 解码成乱码；
+  // 用 /k chcp 65001 把控制台代码页切到 UTF-8，保证「命令输出 -> ConPTY -> xterm.js」全链路一致。
+  const isCmd = /cmd/i.test(SHELL);
+  const shellArgs = /powershell/i.test(SHELL)
+    ? ['-NoLogo']
+    : (isCmd ? ['/k', 'chcp 65001 >nul'] : []);
+  const env = Object.assign({}, process.env, {
+    ST_TOKEN: TOKEN,
+    ST_PORT: String(PORT)
+  });
+  const unixTools = resolveUnixTools();
+  if (unixTools) {
+    // Windows 上环境变量名大小写不敏感，process.env 里可能存的是 "Path"；
+    // 用真实键名追加，避免同时出现 "PATH" 与 "Path" 两个键导致子进程继承不确定。
+    const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'Path';
+    env[pathKey] = `${env[pathKey] || ''};${unixTools}`;
+  }
   const p = pty.spawn(SHELL, shellArgs, {
     name: 'Windows Console',
     cols: COLS,
     rows: ROWS,
     cwd: CWD,
-    env: Object.assign({}, process.env, {
-      ST_TOKEN: TOKEN,
-      ST_PORT: String(PORT)
-    })
+    env
   });
   child = p;
   p.onData(pushData);

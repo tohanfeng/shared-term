@@ -7,6 +7,14 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const HOME = os.homedir();
 const COMMANDS_DIR = path.join(ROOT, 'commands');
+const PROJECT_DIR = ROOT.replace(/\\/g, '/');
+const HOME_DIR = HOME.replace(/\\/g, '/');
+
+function render(src) {
+  return src
+    .replace(/\{\{PROJECT_DIR\}\}/g, PROJECT_DIR)
+    .replace(/\{\{HOME\}\}/g, HOME_DIR);
+}
 
 const pairs = [
   [path.join(ROOT, 'skill', 'SKILL.md'), path.join(HOME, '.workbuddy', 'skills', 'shared-term', 'SKILL.md')]
@@ -22,7 +30,7 @@ const checkOnly = process.argv.includes('--check');
 let diff = 0;
 
 for (const [src, dst] of pairs) {
-  const a = fs.readFileSync(src, 'utf8');
+  const a = render(fs.readFileSync(src, 'utf8'));
   const b = fs.existsSync(dst) ? fs.readFileSync(dst, 'utf8') : null;
   const label = path.relative(HOME, dst);
   if (a === b) {

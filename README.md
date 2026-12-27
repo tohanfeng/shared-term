@@ -64,7 +64,7 @@ npm start          # 启动或加入共享终端
 | `commands/共享终端.md` | `~/.codebuddy/commands/共享终端.md` |
 | `commands/shared-term.md` | `~/.codebuddy/commands/shared-term.md` |
 
-用 `npm run check` 可校验项目源码与已安装入口是否一致。
+项目内源码使用 `{{PROJECT_DIR}}` 与 `{{HOME}}` 占位符，不写死任何机器路径；同步时由 `scripts/sync.js` 自动注入当前项目目录与用户主目录（统一为正斜杠形式）。用 `npm run check` 可校验项目源码与已安装入口是否一致。
 
 ## 与 WorkBuddy 协作
 
@@ -168,7 +168,7 @@ cmd 没有内置 `clear`，会调用 Git Bash 的 `clear.exe`。服务端已把 
 所有客户端共享同一个 stdin，同一时刻输入会交错，需约定谁在输入。只读观看可用页面上的「只读链接」按钮（带 `mode=ro`）。
 
 **迁移到别的机器**
-复制项目目录（可不含 `node_modules` 与 `.session.json`），执行 `npm install` 后双击 `install.cmd`。注意当前 `skill/SKILL.md` 与 `commands/*.md` 内含安装时的绝对路径，迁移后需先替换为新路径再运行 `npm run setup`。
+复制项目目录（可不含 `node_modules` 与 `.session.json`），执行 `npm install` 后双击 `install.cmd`。技能与命令源码不含硬编码路径，`npm run setup` 会自动按当前位置注入路径，无需手工修改。
 
 ## 安全说明
 

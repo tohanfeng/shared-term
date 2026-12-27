@@ -102,7 +102,8 @@ function pushData(raw) {
   }
 }
 
-// 服务端维护唯一权威字符网格；尺寸变化时同步 PTY 并广播给所有客户端
+// 服务端维护唯一权威字符网格；仅通过 /api/resize 显式调整，
+// 不接受客户端自动上报尺寸，避免窄窗口压缩共享 PTY 导致折行与反复重绘。
 function applyGeometry(c, r) {
   const cols = Math.min(Math.max(Number(c) || COLS, 20), 300);
   const rows = Math.min(Math.max(Number(r) || ROWS, 5), 100);
@@ -115,7 +116,7 @@ function applyGeometry(c, r) {
 
 function spawnShell() {
   const shellArgs = /powershell/i.test(SHELL) ? ['-NoLogo'] : [];
-  child = pty.spawn(SHELL, shellArgs, {
+  const p = pty.spawn(SHELL, shellArgs, {
     name: 'Windows Console',
     cols: COLS,
     rows: ROWS,
@@ -125,13 +126,15 @@ function spawnShell() {
       ST_PORT: String(PORT)
     })
   });
-  child.onData(pushData);
-  child.onExit(({ exitCode }) => {
+  child = p;
+  p.onData(pushData);
+  p.onExit(({ exitCode }) => {
+    if (child !== p) return; // 已由 /api/restart 替换，忽略旧进程退出事件
     pushData(`\r\n[共享终端] shell 已退出 (code=${exitCode})，可通过 /api/restart 重启。\r\n`);
     broadcast({ type: 'exit', exitCode });
     child = null;
   });
-  return child;
+  return p;
 }
 
 function checkAuth(req, url) {
@@ -308,7 +311,13 @@ async function handleApi(req, res, url, method) {
   }
 
   if (ep === '/api/restart' && method === 'POST') {
-    if (child) { try { child.kill(); } catch (e) {} }
+    if (child) {
+      const old = child;
+      child = null;
+      try { old.kill(); } catch (e) {}
+      // Windows ConPTY 关闭旧控制台会影响紧接着创建的新控制台，等待旧进程彻底退出
+      await new Promise(r => setTimeout(r, 250));
+    }
     history = '';
     chunks = [];
     seq = 0;
@@ -385,8 +394,6 @@ server.on('upgrade', (req, socket, head) => {
           lastHumanInput = Date.now();
           broadcast({ type: 'human-input', clientId: client.id });
         }
-      } else if (msg.type === 'resize') {
-        applyGeometry(msg.cols, msg.rows);
       } else if (msg.type === 'takeOver') {
         aiBusy = false;
         broadcast(presence());

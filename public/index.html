@@ -37,7 +37,8 @@
   button.primary { border-color: #2f81f7; color: #79c0ff; }
   main { flex: 1; min-height: 0; padding: 10px 12px 4px; overflow: hidden; }
   #termHost { width: 100%; height: 100%; overflow: hidden; }
-  #term { width: 100%; height: 100%; transform-origin: top left; }
+  #term { width: 100%; height: 100%; }
+  .xterm { transform-origin: top left; }
   footer { padding: 6px 16px 10px; font-size: 11px; color: var(--muted);
     display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
   .banner { display: none; padding: 6px 16px; background: #2b2416; color: #e3b341;
@@ -58,6 +59,7 @@
     <div class="spacer"></div>
     <button id="btnCopy">复制协同链接</button>
     <button id="btnViewer">只读链接</button>
+    <button id="btnGrid">网格 120×32</button>
     <button id="btnClear">清屏</button>
     <button id="btnRestart">重启会话</button>
   </header>
@@ -74,7 +76,6 @@
 </div>
 
 <script src="/vendor/xterm.js"></script>
-<script src="/vendor/addon-fit.js"></script>
 <script>
 (function () {
   const q = new URLSearchParams(location.search);
@@ -96,8 +97,6 @@
     },
     disableStdin: true
   });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
   term.open(document.getElementById('term'));
   const host = document.getElementById('termHost');
 
@@ -136,29 +135,34 @@
     $('banner').classList.toggle('show', lock);
   }
 
-  // 服务端持有唯一权威网格尺寸；客户端一律按该尺寸渲染并等比缩放适配容器，
-  // 这样 ConPTY 的原始 ANSI 光标定位在每个窗口都指向同一位置。
+  const GRID_PRESETS = [[120, 32], [160, 40], [100, 30], [200, 50]];
+
+  function cellSize() {
+    const dim = term._core && term._core._renderService && term._core._renderService.dimensions;
+    const c = dim && dim.css && dim.css.cell;
+    return { cw: (c && c.width) || 8.4, ch: (c && c.height) || 17.5 };
+  }
+
+  // 服务端持有唯一权威网格；客户端只按比例缩放适配容器，绝不自动改变 PTY 尺寸，
+  // 避免窄窗口把共享网格压窄导致硬折行、ConPTY 反复重绘提示符。
+  function fitToHost() {
+    const hostW = host.clientWidth;
+    const hostH = host.clientHeight;
+    if (!hostW || !hostH) return;
+    const { cw, ch } = cellSize();
+    const gridW = serverCols * cw + 16;
+    const gridH = serverRows * ch;
+    const scale = Math.min(hostW / gridW, hostH / gridH, 1.25);
+    term.element.style.transform = scale < 0.999 ? 'scale(' + scale.toFixed(4) + ')' : '';
+    term.element.style.marginLeft = Math.max(0, Math.floor((hostW - gridW * scale) / 2)) + 'px';
+  }
+
   function applyGeometry(cols, rows) {
     serverCols = cols;
     serverRows = rows;
     term.resize(cols, rows);
-    const hostW = host.clientWidth;
-    const hostH = host.clientHeight;
-    const d = fit.proposeDimensions();
-    if (!hostW || !hostH || !d || !d.cols || !d.rows) return;
-    const charW = hostW / d.cols;
-    const charH = hostH / d.rows;
-    const scale = Math.min(hostW / (cols * charW), hostH / (rows * charH));
-    term.element.style.transform = scale < 0.999 ? 'scale(' + scale.toFixed(4) + ')' : '';
-  }
-
-  // 由最后打字（或首次接入）的读写客户端决定服务端尺寸
-  function reportDesiredSize() {
-    if (mode !== 'rw' || !connected || !ws || ws.readyState !== WebSocket.OPEN) return;
-    const d = fit.proposeDimensions();
-    if (d && (d.cols !== serverCols || d.rows !== serverRows)) {
-      ws.send(JSON.stringify({ type: 'resize', cols: d.cols, rows: d.rows }));
-    }
+    $('btnGrid').textContent = '网格 ' + cols + '×' + rows;
+    fitToHost();
   }
 
   function connect() {
@@ -168,7 +172,6 @@
       connected = true;
       retry = 0;
       setConn(true, '已连接');
-      reportDesiredSize();
     };
     ws.onmessage = ev => {
       const msg = JSON.parse(ev.data);
@@ -179,7 +182,6 @@
         $('peopleText').textContent = '1 人在线';
         shellExited = msg.running === false;
         setBusy(!!msg.aiBusy);
-        reportDesiredSize();
       } else if (msg.type === 'data') {
         term.write(msg.data);
       } else if (msg.type === 'geometry') {
@@ -211,13 +213,12 @@
   term.onData(data => {
     if (connected && ws && ws.readyState === WebSocket.OPEN && !term.options.disableStdin) {
       ws.send(JSON.stringify({ type: 'input', data }));
-      reportDesiredSize();
     }
   });
 
-  const ro = new ResizeObserver(() => applyGeometry(serverCols, serverRows));
+  const ro = new ResizeObserver(() => fitToHost());
   ro.observe(host);
-  window.addEventListener('resize', () => applyGeometry(serverCols, serverRows));
+  window.addEventListener('resize', () => fitToHost());
 
   $('btnCopy').onclick = async () => {
     try { await navigator.clipboard.writeText(location.href); $('btnCopy').textContent = '已复制'; }
@@ -228,6 +229,15 @@
     const u = new URL(location.href);
     u.searchParams.set('mode', 'ro');
     prompt('只读观看链接（不会覆盖你的会话）：', u.toString());
+  };
+  $('btnGrid').onclick = async () => {
+    const i = GRID_PRESETS.findIndex(([c, r]) => c === serverCols && r === serverRows);
+    const [cols, rows] = GRID_PRESETS[(i + 1) % GRID_PRESETS.length];
+    await fetch('/api/resize?token=' + encodeURIComponent(token), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cols, rows })
+    });
   };
   $('btnClear').onclick = () => {
     if (connected && ws && ws.readyState === WebSocket.OPEN && !term.options.disableStdin) {

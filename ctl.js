@@ -33,23 +33,28 @@ async function api(ep, method = 'GET', body) {
   return j;
 }
 
+async function scanSessions() {
+  const REG = path.join(os.homedir(), '.workbuddy', 'shared-term-sessions.json');
+  let reg = {};
+  if (fs.existsSync(REG)) {
+    try { reg = JSON.parse(fs.readFileSync(REG, 'utf8')); } catch (e) {}
+  }
+  const alive = [];
+  for (const [port, item] of Object.entries(reg)) {
+    try {
+      const r = await fetch(`http://${item.host}:${port}/api/status?token=${encodeURIComponent(item.token)}`);
+      if (r.ok) alive.push({ port, item, st: await r.json() });
+    } catch (e) {}
+  }
+  return alive;
+}
+
 async function main() {
   const cmd = process.argv[2] || 'status';
   const arg1 = process.argv[3] || '';
 
   if (cmd === 'list') {
-    const REG = path.join(os.homedir(), '.workbuddy', 'shared-term-sessions.json');
-    let reg = {};
-    if (fs.existsSync(REG)) {
-      try { reg = JSON.parse(fs.readFileSync(REG, 'utf8')); } catch (e) {}
-    }
-    const alive = [];
-    for (const [port, item] of Object.entries(reg)) {
-      try {
-        const r = await fetch(`http://${item.host}:${port}/api/status?token=${encodeURIComponent(item.token)}`);
-        if (r.ok) alive.push({ port, item, st: await r.json() });
-      } catch (e) {}
-    }
+    const alive = await scanSessions();
     console.log(`现有 ${alive.length} 个共享终端会话 -> ${alive.length ? '加入' : '新建'}`);
     for (const a of alive) {
       console.log(JSON.stringify({
@@ -57,6 +62,30 @@ async function main() {
         shellRunning: a.st.running, clients: a.st.clients
       }));
     }
+  } else if (cmd === 'join') {
+    // 一条命令完成「清点 → 加入 → 写入标记命令」，用于助手或脚本加入现有会话
+    const alive = await scanSessions();
+    if (!alive.length) {
+      console.log('现有 0 个共享终端会话 -> 新建（请先双击 start.cmd 启动服务）');
+      process.exit(2);
+    }
+    const want = opt('port', '');
+    const target = (want && alive.find(a => a.port === String(want))) || alive[0];
+    const q = 'token=' + encodeURIComponent(target.item.token);
+    const mark = opt('mark', 'echo 土豆已加入共享终端');
+    const res = await fetch(`http://${target.item.host}:${target.port}/api/exec?${q}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: mark, settleMs: Number(opt('settle', 700)) })
+    });
+    const j = await res.json();
+    console.log(`现有 ${alive.length} 个共享终端会话 -> 加入`);
+    console.log(JSON.stringify({
+      port: target.port, url: target.item.url, shell: target.st.shell,
+      shellRunning: target.st.running, clients: target.st.clients
+    }));
+    console.log('已写入共享终端: ' + mark);
+    if (j.output) process.stdout.write(j.output);
   } else if (cmd === 'status') {
     console.log(JSON.stringify(await api('/api/status'), null, 2));
   } else if (cmd === 'url') {
@@ -86,7 +115,9 @@ async function main() {
   } else if (cmd === 'restart') {
     console.log(JSON.stringify(await api('/api/restart', 'POST', {})));
   } else {
-    console.error('用法: node ctl.js <list|status|url|exec|send|snapshot|output|wait|restart> [参数]');
+    console.error('用法: node ctl.js <list|join|status|url|exec|send|snapshot|output|wait|restart> [参数]');
+    console.error('  join  [--port 端口] [--mark "标记命令"]   清点并加入现有会话，写入标记命令');
+    console.error('  exec  "命令" [--settle 毫秒] [--timeout 毫秒] [--wait 文本]');
     process.exit(1);
   }
 }

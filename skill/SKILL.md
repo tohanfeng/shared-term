@@ -28,6 +28,12 @@ agent_created: true
 
 2. N >= 1 时**加入**，不新建。URL 取自输出，或读取全局入口 `{{HOME}}/.workbuddy/shared-term.json`。
 
+   也可以一步完成「清点 + 加入 + 写入标记命令」：
+
+   `node "{{PROJECT_DIR}}/ctl.js" join`
+
+   输出同样是 `现有 N 个共享终端会话 -> 加入` 与 URL，并在共享终端里留下一条标记命令（默认 `echo 土豆已加入共享终端`，可用 `--mark` 改写、`--port` 指定实例）。
+
 3. N == 0 时**新建**：让用户双击 `{{PROJECT_DIR}}/start.cmd`；如需由助手启动服务，运行 `node "{{PROJECT_DIR}}/boot.js"`。端口 3787 与 token 持久化复用，服务重启后 URL 不变。
 
 4. 执行具体命令（用户给出命令，或需要操作项目目录时）：

@@ -157,6 +157,8 @@ http://127.0.0.1:3787/?token=...
 
 ```bash
 node ctl.js list                  # 清点本机所有存活会话，输出「现有 N 个 -> 加入/新建」
+node ctl.js join                  # 清点并加入现有会话，同时在共享终端写入一条标记命令
+node ctl.js join --port 3788 --mark "echo 土豆在此"
 node ctl.js status                # 查看当前会话状态（shell、cwd、在线人数、历史大小）
 node ctl.js url                   # 打印访问地址
 node ctl.js exec "dir"            # 在共享终端执行命令并等待输出稳定
@@ -200,7 +202,7 @@ node server.js --port 3788 --shell powershell.exe --cwd D:\project
 - `--cwd`：PTY 初始工作目录，默认服务所在目录
 - `--cols` / `--rows`：默认 `120` × `32`
 
-每个实例维护自己的 `.session.json` 与 token，并在 `~/.workbuddy/shared-term-sessions.json` 注册。`ctl.js list` 会逐个探活注册表；全局入口 `~/.workbuddy/shared-term.json` 指向最后启动的实例。
+每个实例在 `~/.workbuddy/shared-term-sessions.json` 里按端口独立登记（端口 → token → URL），`ctl.js list` 会逐个探活；项目内 `.session.json` 与全局入口 `~/.workbuddy/shared-term.json` 始终指向**最后启动**的那个实例。
 
 ## 目录结构
 
@@ -210,6 +212,7 @@ shared-term/
 ├── boot.js                    启动或加入（探测存活服务后直接开浏览器）
 ├── ctl.js                     命令行控制工具
 ├── start.cmd                  一键启动或加入
+├── join.cmd                   一键加入现有会话（清点 + 写入标记命令）
 ├── install.cmd                同步技能与命令 + 启动或加入
 ├── public/
 │   ├── index.html             xterm.js 前端界面

@@ -1,0 +1,179 @@
+# shared-term
+
+Windows 原生共享终端：让**人**与 **AI 助手（WorkBuddy）**实时看到并共同操作同一块终端屏幕，体验对标 `tmux` 的共享会话，但不依赖 WSL、MSYS2 或 Linux tmux。
+
+- 常驻 `node-pty` Windows ConPTY 会话，双方输入汇聚到同一个 stdin
+- 浏览器端 xterm.js 实时显示，断线重连自动回放最近 2 MB 输出历史
+- HTTP 控制 API + CLI，AI 执行命令时全程在用户屏幕上可见
+- 只读观看模式、键盘锁与「强制接管」、双方清屏同步
+- 与 WorkBuddy 技能 / 斜杠命令打通，新问答也能接回同一会话
+
+## 工作原理
+
+```
+  AI 助手 (WorkBuddy) ── HTTP /api/exec ──┐
+                                          ├──> 同一个常驻 ConPTY (cmd.exe / powershell.exe)
+  用户 (浏览器 / xterm.js) ── WebSocket ──┘          │
+                                                     └──> 输出实时广播给所有客户端
+```
+
+服务端用 `node-pty` 创建真实 ConPTY 子进程；所有客户端（浏览器与 AI 控制接口）共享这一个 PTY 的输入和输出流。服务端对 ConPTY 输出做规范化（绝对光标定位转 CRLF、剔除行尾擦除与 OSC 标题、保留跨数据块截断的 ANSI 序列），保证不同宽度的浏览器窗口都不会出现错位或阶梯状折行。
+
+服务只监听 `127.0.0.1`，所有 HTTP / WebSocket 接口均需 token 鉴权。
+
+## 环境要求
+
+- Windows 10 / 11
+- Node.js 18+（已在 Node 22 上验证）
+- npm
+- 可选：WorkBuddy 桌面端（用于 `/共享终端` 技能与斜杠命令）
+
+## 快速开始
+
+```bash
+npm install
+```
+
+然后**双击 `start.cmd`**（或执行 `npm start`）：
+
+- 若服务未运行：启动常驻服务，并自动打开浏览器进入共享终端；
+- 若服务已在运行：直接打开浏览器加入原有会话，不会重复起服务。
+
+首次启动会在项目目录生成 `.session.json`，包含固定端口 `3787`、随机 token 与访问地址：
+
+```
+http://127.0.0.1:3787/?token=<your-token>
+```
+
+该端口与 token 会持久化复用，服务重启后链接不变。保持启动它的窗口开启即可维持服务常驻；关闭窗口会结束服务与 PTY 子进程。
+
+### 首次安装 WorkBuddy 技能与斜杠命令
+
+双击 `install.cmd`，等价于：
+
+```bash
+npm run setup      # 同步 skill 与 commands 到用户目录
+npm start          # 启动或加入共享终端
+```
+
+同步目标：
+
+| 项目内源码 | 安装位置 |
+|---|---|
+| `skill/SKILL.md` | `~/.workbuddy/skills/shared-term/SKILL.md` |
+| `commands/共享终端.md` | `~/.codebuddy/commands/共享终端.md` |
+| `commands/shared-term.md` | `~/.codebuddy/commands/shared-term.md` |
+
+用 `npm run check` 可校验项目源码与已安装入口是否一致。
+
+## 与 WorkBuddy 协作
+
+安装技能后，在任意新问答中触发：
+
+- `/共享终端` 或 `/shared-term`（原生斜杠命令，支持补全）
+- `$共享终端`、`共享终端`、`接回共享终端`
+- `/共享终端 <命令>`：加入后直接在共享终端执行该命令
+
+无参数时，助手只清点本机存活会话并回答固定格式：
+
+```
+现有 1 个共享终端会话 -> 加入
+http://127.0.0.1:3787/?token=...
+```
+
+助手执行期间浏览器端自动锁定键盘并显示「执行中」，可点「强制接管」夺回输入；双方应避免同一瞬间敲击同一个 stdin。终端会话与 WorkBuddy 的问答上下文无关，新开问答只要触发技能就接回同一块屏幕。
+
+## 命令行控制
+
+```bash
+node ctl.js list                  # 清点本机所有存活会话，输出「现有 N 个 -> 加入/新建」
+node ctl.js status                # 查看当前会话状态（shell、cwd、在线人数、历史大小）
+node ctl.js url                   # 打印访问地址
+node ctl.js exec "dir"            # 在共享终端执行命令并等待输出稳定
+node ctl.js exec "npm test" --wait "passed" --timeout 60000
+node ctl.js send "echo hi"        # 只写入输入，不等待
+node ctl.js snapshot 100          # 读取最近 100 行纯文本屏幕快照
+node ctl.js output 0              # 读取 seq>0 的原始输出块
+node ctl.js wait "BUILD OK"       # 等待屏幕出现指定文本
+node ctl.js restart               # 重启 PTY 子进程（清空屏幕历史）
+```
+
+`ctl.js` 优先读取项目内 `.session.json`，找不到时回退到全局入口 `~/.workbuddy/shared-term.json`，因此可在任意工作目录下用绝对路径调用。
+
+## HTTP API
+
+所有接口需带 `?token=<TOKEN>`（或 `X-Token` / `Authorization: Bearer` 头）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/status` | 会话状态、shell、在线人数、运行时间 |
+| POST | `/api/send` | 写入原始输入或 `{ input }` |
+| POST | `/api/exec` | 写入命令并等待稳定或 `waitFor`，返回纯文本输出 |
+| GET | `/api/output?since=N` | 获取 `seq > N` 的原始输出块 |
+| GET | `/api/snapshot?lines=100` | 最近 N 行纯文本快照 |
+| GET | `/api/wait?text=...&timeout=...` | 等待屏幕出现文本 |
+| POST | `/api/resize` | 调整 PTY 行列尺寸 |
+| POST | `/api/restart` | 重建 shell 进程并广播 restart |
+
+WebSocket 端点：`/ws?token=<TOKEN>&mode=rw|ro&label=<名称>`。`mode=ro` 为只读观看，输入会被服务端忽略。连接时服务端先下发 `hello`（含历史回放），随后广播 `data`、`presence`、`clear`、`exit`、`restart` 等事件。
+
+## 配置与多实例
+
+启动参数（也可用环境变量 `ST_PORT` / `ST_SHELL` / `ST_CWD` / `ST_TOKEN`）：
+
+```bash
+node server.js --port 3788 --shell powershell.exe --cwd D:\project
+```
+
+- `--port`：默认 `3787`
+- `--shell`：默认 `cmd.exe`，可设为 `powershell.exe`
+- `--cwd`：PTY 初始工作目录，默认服务所在目录
+- `--cols` / `--rows`：默认 `120` × `32`
+
+每个实例维护自己的 `.session.json` 与 token，并在 `~/.workbuddy/shared-term-sessions.json` 注册。`ctl.js list` 会逐个探活注册表；全局入口 `~/.workbuddy/shared-term.json` 指向最后启动的实例。
+
+## 目录结构
+
+```
+shared-term/
+├── server.js                  ConPTY + WebSocket 广播 + HTTP API + 输出规范化
+├── boot.js                    启动或加入（探测存活服务后直接开浏览器）
+├── ctl.js                     命令行控制工具
+├── start.cmd                  一键启动或加入
+├── install.cmd                同步技能与命令 + 启动或加入
+├── public/
+│   ├── index.html             xterm.js 前端界面
+│   └── vendor/                本地化 xterm.js / addon-fit / CSS（离线可用）
+├── skill/SKILL.md             用户级技能源码
+├── commands/                  斜杠命令源码（中英文别名）
+├── scripts/sync.js            技能与命令同步 / --check 校验
+├── package.json
+└── .gitignore
+```
+
+运行时生成且不入库：`.session.json`、`node_modules/`、`.alive.tmp`、`*.log`。
+
+## 常见问题
+
+**输入 `clear` 报 `terminals database is inaccessible`**
+cmd 没有内置 `clear`，会调用 Git Bash 的 `clear.exe`。服务端已把 `clear` 自动映射为 `cls` 并同步清屏；直接使用 `cls` 或点页面右上角「清屏」按钮即可。
+
+**页面提示「shell 已退出」**
+在 shell 里敲了 `exit` 或子进程异常结束。点「重启会话」，或执行 `node ctl.js restart`。
+
+**WorkBuddy 重启后怎么加入**
+端口与 token 已持久化，直接双击 `start.cmd` 或打开保存的链接；新问答里说「接回共享终端」即可让助手通过全局入口接回。若服务进程本身被结束，重新双击 `start.cmd`，链接不变，但 PTY 屏幕历史会重建（与 tmux server 退出行为一致）。
+
+**多人同时打字**
+所有客户端共享同一个 stdin，同一时刻输入会交错，需约定谁在输入。只读观看可用页面上的「只读链接」按钮（带 `mode=ro`）。
+
+**迁移到别的机器**
+复制项目目录（可不含 `node_modules` 与 `.session.json`），执行 `npm install` 后双击 `install.cmd`。注意当前 `skill/SKILL.md` 与 `commands/*.md` 内含安装时的绝对路径，迁移后需先替换为新路径再运行 `npm run setup`。
+
+## 安全说明
+
+服务仅绑定本机回环地址 `127.0.0.1`，不对外暴露；页面、API 与 WebSocket 均要求 token。token 相当于该终端的完整控制权，请勿把带 token 的链接分享给不受信任的人；需要给他人观看时请使用「只读链接」。在此终端中执行的命令以启动服务的 Windows 用户权限运行。
+
+## License
+
+ISC

@@ -1,0 +1,9 @@
+# Windows 批处理必须用 CRLF，否则 cmd.exe 解析会把行拆碎
+*.cmd text eol=crlf
+*.bat text eol=crlf
+# 其余文本统一 LF
+*.js text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+*.css text eol=lf

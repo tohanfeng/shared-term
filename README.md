@@ -159,6 +159,41 @@ http://127.0.0.1:3787/?token=...
 
 默认执行通道：凡是需要操作项目目录内的命令（git / npm / 构建 / 测试等），助手都会写进共享终端执行，全过程在浏览器里实时可见；只有纯查询、临时排查或会终止 shell 的命令才走后台。助手执行期间浏览器端自动锁定键盘并显示「执行中」，可点「强制接管」夺回输入；双方应避免同一瞬间敲击同一个 stdin。终端会话与 WorkBuddy 的问答上下文无关，新开问答只要触发技能就接回同一块屏幕。
 
+## 其他 agent 接入（MCP server）
+
+共享终端的能力已封装为标准 MCP server（`mcp-server.js`），任何支持 MCP 的 agent（WorkBuddy、Trae、Cursor、Claude 等）加一条配置即可接入同一块屏幕：
+
+```json
+{
+  "mcpServers": {
+    "shared-term": {
+      "command": "node",
+      "args": ["<本项目目录>/mcp-server.js"]
+    }
+  }
+}
+```
+
+MCP server 通过 stdio JSON-RPC 与 agent 通信，自身不持有 PTY，而是调用共享终端服务的 HTTP API，因此使用前仍需先双击 `start.cmd` 启动服务。
+
+提供的工具：
+
+| 工具 | 作用 |
+|---|---|
+| `term_list` | 清点存活会话（现有 N 个 -> 加入/新建） |
+| `term_join` | 加入会话并写入标记命令宣告到场 |
+| `term_exec` | 在共享终端执行命令并取回输出（用户实时可见） |
+| `term_send` | 发送原始按键（含 Ctrl+C 等控制字符），适合交互式程序 |
+| `term_snapshot` | 读取当前屏幕文本快照 |
+| `term_output` | 增量读取原始输出流 |
+| `term_wait` | 等待屏幕出现指定文本（轮询长任务） |
+| `term_status` | 查看服务状态（shell 存活、客户端数、网格） |
+| `term_restart` | 重启 shell（页面提示 shell 已退出时使用） |
+
+接入约定与人类用户一致：所有客户端共享同一个 stdin/stdout，`term_exec` 执行期间浏览器锁定键盘；多个 agent 同时输入会交错，建议各自用 `term_join` 写不同的标记命令宣示身份。
+
+WorkBuddy 的配置已写入 `~/.workbuddy/mcp.json`；在连接器管理页对该 server 点「信任」后即可使用。
+
 ## 命令行控制
 
 ```bash
@@ -227,6 +262,7 @@ shared-term/
 ├── server.js                  ConPTY + WebSocket 广播 + HTTP API + 输出规范化
 ├── boot.js                    启动或加入（探测存活服务后直接开浏览器）
 ├── ctl.js                     命令行控制工具
+├── mcp-server.js              MCP server（供任意 MCP agent 接入同一终端）
 ├── start.cmd                  一键启动或加入
 ├── join.cmd                   一键加入现有会话（清点 + 写入标记命令）
 ├── install.cmd                同步技能与命令 + 启动或加入
